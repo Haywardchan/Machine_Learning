@@ -1,0 +1,125 @@
+import torchvision
+import torch
+from torchvision.datasets import MNIST
+import torchvision.transforms as transforms
+from torch.utils.data import DataLoader
+from torch.utils.data import Dataset, DataLoader
+import numpy
+import torch.nn as nn
+from torch.optim import Adam
+import matplotlib.pyplot as plt
+
+mnist_transform = transforms.Compose([transforms.ToTensor(),])
+
+dataset_path = '~/dataset'
+
+train_dataset = MNIST(dataset_path, transform=mnist_transform, train=True, download=True)
+
+test_dataset = MNIST(dataset_path, transform=mnist_transform, train=False, download=True)
+
+batch_size = 64
+train_loader = DataLoader(dataset=train_dataset, batch_size=batch_size, shuffle=True)
+test_loader = DataLoader(dataset=test_dataset, batch_size=batch_size, shuffle=False)
+
+class Encoder(nn.Module):
+    def __init__(self, input_dim, hidden_dim, latent_dim, num_classes=10):
+        super(Encoder, self).__init__()
+        self.linear1 = nn.Linear(input_dim + num_classes, hidden_dim)
+        self.linear2 = nn.Linear(hidden_dim, hidden_dim)
+        self.mean_out = nn.Linear(hidden_dim, latent_dim)
+        self.var_out = nn.Linear(hidden_dim, latent_dim)
+        self.ReLU = nn.ReLU()
+        self.training = True
+    
+    def forward(self, x, label):
+        label_onehot = nn.functional.one_hot(label, num_classes=10).float()
+        x = torch.cat([x, label_onehot], dim=1)
+        x = self.ReLU(self.linear1(x))
+        x = self.ReLU(self.linear2(x))
+        mean = self.mean_out(x)
+        log_var = self.var_out(x)
+        return mean, log_var
+    
+class Decoder(nn.Module):
+    def __init__(self, latent_dim, hidden_dim, output_dim, num_classes=10):
+        super(Decoder, self).__init__()
+        self.linear1 = nn.Linear(latent_dim + num_classes, hidden_dim)
+        self.linear2 = nn.Linear(hidden_dim, hidden_dim)
+        self.out = nn.Linear(hidden_dim, output_dim)
+        self.ReLU = nn.ReLU()
+
+    def forward(self, x, label):
+        label_onehot = nn.functional.one_hot(label, num_classes=10).float()
+        x = torch.cat([x, label_onehot], dim=1)
+        x = self.ReLU(self.linear1(x))
+        x = self.ReLU(self.linear2(x))
+        x = torch.sigmoid(self.out(x))
+        return x
+
+class Model(nn.Module):
+    def __init__(self, input_dim, latent_dim):
+        super(Model, self).__init__()
+        hidden_dim = 512
+        self.Encoder = Encoder(input_dim, hidden_dim, latent_dim)
+        self.Decoder = Decoder(latent_dim, hidden_dim, input_dim)
+
+    def reparameterization(self, mean, var):
+        epsilon = torch.randn_like(var)
+        z = mean + var*epsilon
+        return z
+    
+    def forward(self, x, label):
+        mean, log_var = self.Encoder(x, label)
+        z = self.reparameterization(mean, torch.exp(0.5*log_var))
+        x_hat = self.Decoder(z, label)
+        return x_hat, mean, log_var
+    
+    def decode(self, z, label):
+        x_hat = self.Decoder(z, label)
+        return x_hat
+
+class VAE_Loss(nn.Module):
+    def __init__(self):
+        super(VAE_Loss, self).__init__()
+
+    def forward(self, x, x_hat, mean, log_var):
+        reproduction_loss = nn.functional.binary_cross_entropy(x_hat, x, reduction='sum')
+        KLD = -0.5*torch.sum(1+log_var-mean.pow(2)-log_var.exp())
+        return reproduction_loss + KLD
+    
+input_dim = 784
+latent_dim = 200
+loss_func = VAE_Loss()
+model = Model(input_dim=input_dim, latent_dim=latent_dim)
+optimizer = Adam(model.parameters())
+n_epoch = 30
+model.train()
+
+for epoch in range(n_epoch):
+    overall_loss = 0
+    for (x, label) in train_loader:
+        x = torch.reshape(x, (-1, input_dim))
+        x_hat, mean, log_var = model(x, label)
+        
+        loss = loss_func(x, x_hat, mean, log_var)
+        optimizer.zero_grad()
+        loss.backward()
+        optimizer.step()
+
+        overall_loss += loss.item()
+    overall_loss /= len(train_loader)
+    print("Epoch", epoch + 1, ", Average Loss: ", overall_loss)
+
+batch_size = 8
+target_label = torch.tensor([0] * batch_size)  # Generate images for label 0
+with torch.no_grad():
+    noise = torch.randn(batch_size, latent_dim)
+    generated_images = model.decode(noise, target_label)
+
+def show_image(x, idx):
+    x = x.view(batch_size, 28, 28)
+    fig = plt.figure()
+    plt.imshow(x[idx].cpu().numpy())
+    plt.show()
+
+show_image(generated_images, 0)
