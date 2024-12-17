@@ -283,3 +283,186 @@ class LSTMModel(nn.Module):
         out = self.fc(out[:,-1,:])
         return out
 ```
+
+1.	RNN (Recurrent Neural Network):
+-	Key components:
+-	Hidden State: Maintains a memory of previous inputs.
+-	Weights: Shared across time steps, allowing the network to process sequences of variable length.
+-	Processing Sequential Data:
+-	Processes input one element at a time while maintaining a hidden state that captures information about previous elements.
+
+LSTM (Long Short-Term Memory):
+-	Key Components:
+-	Cell State: Carries information across sequences, allowing the network to maintain long-term dependencies.
+-	Gates: Input gate, forget gate, and output gate control the flow of information.
+-	Hidden State: Works alongside the cell state to manage short-term dependencies.
+-	Processing Sequential Data:
+-	Uses gates to regulate information flow, enabling the network to remember or forget information as needed.
+
+VAE based generative models
+- Key Components:
+-	Encoder: Encodes input into a latent space which includes mean and variance.
+-	Decoder: Generates output from the hidden variable.
+-	Latent Space Sampling: A low-dimensional representation of the input using reparameterization. We first sample random noise and then generate a hidden variable given the mean and variance from the encoder.
+
+2.	Limitations of RNNs:
+-	Vanishing Gradient Problem: Difficulty in learning long-term dependencies due to gradients shrinking as they backpropagate through time.
+-	Short-Term Memory: Struggles with retaining information over long sequences.
+	How LSTMs address these limitations:
+-	Gated Mechanisms: Control what information is retained or forgotten, mitigating the vanishing gradient problem.
+-	Cell State: Provides a path for gradients to flow unchanged, preserving long-term dependencies.
+
+3.	One possible case could be language modeling. LSTMs are preferred for tasks like language modeling where understanding context over long sequences is critical. They excel at capturing long-term dependencies, making them suitable for generating coherent text based on prior context.
+
+4.	Mean Squared Error (MSE). MSE is commonly used for regression tasks because it measures the average squared difference between predicted and actual values, providing a clear metric for continuous data prediction accuracy.
+
+5.	Back Propagation Through Time’s Role in Optimizing RNNs and LSTMs:
+-	Mechanism: Unfolds the RNN/LSTM across time steps, treating it as a deep feedforward network, and computes gradients for each time step.
+-	Purpose: Allows the network to learn temporal dependencies by adjusting weights based on the error gradient through all time steps.
+-	Challenge: Computationally intensive and prone to vanishing/exploding gradients, which LSTMs help mitigate through their architecture.
+
+```python
+class Encoder(nn.Module):
+    def __init__(self, input_dim, hidden_dim, latent_dim):
+        super(Encoder, self).__init__()
+        self.linear1 = nn.Linear(input_dim+10, hidden_dim)
+        self.linear2 = nn.Linear(hidden_dim, hidden_dim)
+        self.mean_out = nn.Linear(hidden_dim, latent_dim)
+        self.var_out = nn.Linear(hidden_dim, latent_dim)
+        self.ReLU = nn.ReLU()
+        self.training = True
+    
+    def forward(self, x, labels):
+        labels = torch.nn.functional.one_hot(labels, num_classes=10).float()
+        x = torch.cat((x, labels), dim=1)
+        x = self.ReLU(self.linear1(x))
+        x = self.ReLU(self.linear2(x))
+        mean = self.mean_out(x)
+        log_var = self.var_out(x)
+        return mean, log_var
+    
+class Decoder(nn.Module):
+    def __init__(self, latent_dim, hidden_dim, output_dim):
+        super(Decoder, self).__init__()
+        self.linear1 = nn.Linear(latent_dim+10, hidden_dim)
+        self.linear2 = nn.Linear(hidden_dim, hidden_dim)
+        self.out = nn.Linear(hidden_dim, output_dim)
+        self.ReLU = nn.ReLU()
+
+    def forward(self, x, labels):
+        labels = torch.nn.functional.one_hot(labels, num_classes=10).float()
+        x = torch.cat((x, labels), dim=1)
+        x = self.ReLU(self.linear1(x))
+        x = self.ReLU(self.linear2(x))
+        x = torch.sigmoid(self.out(x))
+        return x
+
+class Discriminator(nn.Module):
+    def __init__(self, input_dim):
+        super(Discriminator, self).__init__()
+        hidden_dim = 256
+        self.linear1 = nn.Linear(input_dim+10, hidden_dim)
+        self.linear2 = nn.Linear(hidden_dim, hidden_dim)
+        self.out = nn.Linear(hidden_dim, 1)
+        self.ReLU = nn.ReLU()
+
+    def forward(self, x, labels):
+        labels = torch.nn.functional.one_hot(labels, num_classes=10).float()
+        x = torch.cat((x, labels), dim=1)
+        x = self.ReLU(self.linear1(x))
+        x = self.ReLU(self.linear2(x))
+        x = torch.sigmoid(self.out(x))
+        return x
+    
+class Model(nn.Module):
+    def __init__(self, input_dim, latent_dim):
+        super(Model, self).__init__()
+        hidden_dim = 512
+        self.Encoder = Encoder(input_dim, hidden_dim, latent_dim)
+        self.Decoder = Decoder(latent_dim, hidden_dim, input_dim)
+
+    def reparameterization(self, mean, var):
+        epsilon = torch.randn_like(var)
+        z = mean + var*epsilon
+        return z
+    
+    def forward(self, x, labels):
+        mean, log_var = self.Encoder(x, labels)
+        z =self.reparameterization(mean, torch.exp(0.5*log_var))
+        x_hat = self.Decoder(z, labels)
+        return x_hat, mean, log_var
+    
+    def decode(self, z, labels):
+        x_hat = self.Decoder(z, labels)
+        return x_hat
+
+class VAE_Loss(nn.Module):
+    def __init__(self):
+        super(VAE_Loss, self).__init__()
+
+    def forward(self, x, x_hat, mean, log_var):
+        reproduction_loss = nn.functional.binary_cross_entropy(x_hat, x, reduction='sum')
+        KLD = -0.5*torch.sum(1+log_var-mean.pow(2)-log_var.exp())
+        return reproduction_loss + KLD
+    
+input_dim = 784
+latent_dim = 200
+
+loss_func_g = VAE_Loss()
+loss_func_d = nn.BCELoss()
+
+model_g = Model(input_dim=input_dim,latent_dim=latent_dim)
+model_d = Discriminator(input_dim=input_dim)
+
+optimizer_g = Adam(model_g.parameters())
+optimizer_d = Adam(model_d.parameters())
+
+
+model_g.train()
+model_d.train()
+
+n_epoch = 10
+
+for epoch in range(n_epoch):
+    overall_loss_g = 0
+    overall_loss_d = 0
+
+    for (x, label) in train_loader:
+        x = torch.reshape(x,(-1,input_dim))
+        x_hat, mean, log_var = model_g(x,label)
+
+        loss_g = loss_func_g(x, x_hat, mean, log_var)
+        optimizer_g.zero_grad()
+        loss_g.backward()
+        optimizer_g.step()
+
+        pred_real = model_d(x,label)
+        pred_fake = model_d(x_hat.detach(),label)
+
+        labels_real = torch.ones(x.size(0),1)
+        labels_fake = torch.zeros(x.size(0),1)
+
+        loss_d = (loss_func_d(pred_real,labels_real)+loss_func_d(pred_fake,labels_fake))/2
+        optimizer_d.zero_grad()
+        loss_d.backward()
+        optimizer_d.step()
+        overall_loss_g += loss_g.item()
+        overall_loss_d += loss_d.item()
+
+    overall_loss_g = overall_loss_g/len(train_loader)
+    overall_loss_d = overall_loss_d/len(train_loader)
+
+    print("Epoch", epoch + 1, ",Average Loss G: ", overall_loss_g, ",Average Loss D: ", overall_loss_d)
+
+batch_size = 8
+with torch.no_grad():
+    noise = torch.randn(batch_size, latent_dim)
+    label  = torch.zeros(batch_size).long()+9
+    generated_images = model_g.decode(noise, label)
+
+def show_image(x, idx):
+    x = x.view(batch_size, 28, 28)
+    fig = plt.figure()
+    plt.imshow(x[idx].cpu().numpy())
+    plt.show()
+```
